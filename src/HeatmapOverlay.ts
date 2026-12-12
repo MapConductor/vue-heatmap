@@ -18,7 +18,6 @@ import {
     TileServerRegistry,
     createRasterLayerState,
     type GeoPointInterface,
-    type MapCameraPosition,
 } from '@mapconductor/js-sdk-core';
 import {
     RasterLayer,
@@ -40,18 +39,6 @@ import {
 // The Vue form of react-heatmap's HeatmapOverlay.tsx: same props, same steps in
 // the same order. useEffect → watch(..., { immediate }) with onCleanup,
 // useMemo → computed, the context → provide / inject.
-
-/** `HeatmapCameraController` that also reports each zoom it passes on. */
-class ZoomNotifyingCameraController extends HeatmapCameraController {
-    constructor(renderer: HeatmapTileRenderer, private readonly onZoom: (zoom: number) => void) {
-        super(renderer);
-    }
-
-    override onCameraChanged(mapCameraPosition: MapCameraPosition): void {
-        super.onCameraChanged(mapCameraPosition);
-        this.onZoom(mapCameraPosition.zoom);
-    }
-}
 
 // ─── Context ─────────────────────────────────────────────────────────────────
 
@@ -186,19 +173,7 @@ export const HeatmapOverlay = defineComponent({
         // ── Camera zoom tracking ──────────────────────────────────────────────────
         // オーバーレイコントローラとして登録すればカメラ変更が伝播してくる
         // （android-heatmap / ios-heatmap の HeatmapCameraController と同じ）。
-        //
-        // React learns the zoom on every camera move as well: its map view hands
-        // out a new context on each camera render, which re-runs that effect and
-        // its `updateCameraZoom(state.cameraPosition.zoom)`. The Vue context does
-        // not change on camera moves, so the zoom arrives here only at move end,
-        // after the map has already fetched the new zoom's tiles with the old one.
-        // Those tiles are fetched again (a new cache key) once the zoom settles.
-        const cameraZoomToken = shallowRef(0);
-        const cameraController = computed(() => new ZoomNotifyingCameraController(renderer.value, (zoom) => {
-            if (zoom !== lastCameraZoom) cameraZoomToken.value++;
-            lastCameraZoom = zoom;
-        }));
-        let lastCameraZoom: number | null = null;
+        const cameraController = computed(() => new HeatmapCameraController(renderer.value));
 
         watch([controller, cameraController], ([ctrl, camera], _old, onCleanup) => {
             if (!ctrl) return;
@@ -208,10 +183,7 @@ export const HeatmapOverlay = defineComponent({
             // 初期ズームは state（`mapViewState.cameraPosition`）から取る。
             // 以降の変化は登録済みオーバーレイへの `onCameraChanged` で届く。
             const initial = mapCtx?.state?.cameraPosition ?? null;
-            if (initial) {
-                renderer.value.updateCameraZoom(initial.zoom);
-                lastCameraZoom = initial.zoom;
-            }
+            if (initial) renderer.value.updateCameraZoom(initial.zoom);
 
             onCleanup(() => {
                 ctrl.unregisterOverlayController?.(camera);
@@ -245,9 +217,7 @@ export const HeatmapOverlay = defineComponent({
             template: tileServer.urlTemplate({
                 routeId: groupId,
                 tileSize: tileSize.value,
-                cacheKey: cameraZoomToken.value === 0
-                    ? String(updateToken.value + pointsVersion.value)
-                    : `${updateToken.value + pointsVersion.value}-z${cameraZoomToken.value}`,
+                cacheKey: String(updateToken.value + pointsVersion.value),
             }),
             tileSize: tileSize.value,
             maxZoom: 22,
@@ -283,11 +253,6 @@ export const HeatmapOverlay = defineComponent({
             },
             { immediate: true },
         );
-
-        // The zoom settled at a new value: refetch the tiles drawn for the old one.
-        watch(cameraZoomToken, () => {
-            if (hasRenderedOnce.value) rasterState.source = tileSource();
-        });
 
         // ── Cleanup on unmount ────────────────────────────────────────────────────
         onScopeDispose(() => {
